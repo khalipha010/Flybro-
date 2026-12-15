@@ -1,0 +1,209 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create project files
+        run: |
+          cat > settings.gradle <<'EOF_FILE'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "FlyBro"
+          include ':app'
+          EOF_FILE
+          cat > build.gradle <<'EOF_FILE'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          android.useAndroidX=true
+          EOF_FILE
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_FILE'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.flybro.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.flybro.app"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName "1.0"
+              }
+              buildTypes { release { minifyEnabled false } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.7.0'
+              implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+          }
+          EOF_FILE
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <application
+                  android:label="FlyBro"
+                  android:icon="@drawable/ic_launcher"
+                  android:roundIcon="@drawable/ic_launcher"
+                  android:theme="@style/Theme.FlyBro"
+                  android:usesCleartextTraffic="false">
+                  <activity android:name=".MainActivity" android:exported="true"
+                      android:configChanges="orientation|screenSize|keyboardHidden">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter android:autoVerify="false">
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="https" android:host="flybro.app" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          mkdir -p app/src/main/java/com/flybro/app
+          cat > app/src/main/java/com/flybro/app/MainActivity.java <<'EOF_FILE'
+          package com.flybro.app;
+
+          import android.annotation.SuppressLint;
+          import android.content.Intent;
+          import android.graphics.Bitmap;
+          import android.net.Uri;
+          import android.os.Bundle;
+          import android.view.View;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebSettings;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import android.widget.ProgressBar;
+
+          import androidx.activity.OnBackPressedCallback;
+          import androidx.appcompat.app.AppCompatActivity;
+          import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+          public class MainActivity extends AppCompatActivity {
+              private static final String HOME = "https://flybro.app";
+              private WebView web;
+              private SwipeRefreshLayout refresh;
+              private ProgressBar bar;
+              private View offline;
+
+              @SuppressLint("SetJavaScriptEnabled")
+              @Override
+              protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  setContentView(R.layout.activity_main);
+                  web = findViewById(R.id.web);
+                  refresh = findViewById(R.id.refresh);
+                  bar = findViewById(R.id.bar);
+                  offline = findViewById(R.id.offline);
+                  findViewById(R.id.retry).setOnClickListener(v -> { offline.setVisibility(View.GONE); web.reload(); });
+
+                  WebSettings s = web.getSettings();
+                  s.setJavaScriptEnabled(true);
+                  s.setDomStorageEnabled(true);
+                  s.setLoadWithOverviewMode(true);
+                  s.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          Uri u = r.getUrl();
+                          String host = u.getHost() == null ? "" : u.getHost();
+                          boolean internal = "https".equals(u.getScheme())
+                                  && (host.equals("flybro.app") || host.endsWith(".flybro.app"));
+                          if (internal) return false;
+                          try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+                          return true; // airline booking sites etc. open in the phone's browser
+                      }
+                      @Override public void onPageStarted(WebView v, String url, Bitmap f) { bar.setVisibility(View.VISIBLE); }
+                      @Override public void onPageFinished(WebView v, String url) { bar.setVisibility(View.GONE); refresh.setRefreshing(false); }
+                      @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                          if (r.isForMainFrame()) { offline.setVisibility(View.VISIBLE); refresh.setRefreshing(false); }
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override public void onProgressChanged(WebView v, int p) { bar.setProgress(p); }
+                  });
+                  refresh.setOnRefreshListener(() -> { offline.setVisibility(View.GONE); web.reload(); });
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override public void handleOnBackPressed() {
+                          if (web.canGoBack()) web.goBack(); else finish();
+                      }
+                  });
+
+                  if (b != null) web.restoreState(b);
+                  else {
+                      Uri in = getIntent().getData();
+                      web.loadUrl(in != null ? in.toString() : HOME);
+                  }
+              }
+
+              @Override protected void onSaveInstanceState(Bundle o) { super.onSaveInstanceState(o); web.saveState(o); }
+              @Override protected void onPause() { super.onPause(); web.onPause(); }
+              @Override protected void onResume() { super.onResume(); web.onResume(); }
+          }
+          EOF_FILE
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent" android:layout_height="match_parent">
+              <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+                  android:id="@+id/refresh" android:layout_width="match_parent" android:layout_height="match_parent">
+                  <WebView android:id="@+id/web" android:layout_width="match_parent" android:layout_height="match_parent" />
+              </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+              <ProgressBar android:id="@+id/bar" style="?android:attr/progressBarStyleHorizontal"
+                  android:layout_width="match_parent" android:layout_height="3dp" android:max="100" />
+              <LinearLayout android:id="@+id/offline" android:visibility="gone"
+                  android:layout_width="match_parent" android:layout_height="match_parent"
+                  android:orientation="vertical" android:gravity="center" android:background="#FFFFFF" android:padding="32dp">
+                  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:text="You're offline" android:textSize="20sp" android:textStyle="bold" android:textColor="#111111" />
+                  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:layout_marginTop="8dp" android:text="Check your connection and try again." android:textColor="#555555" />
+                  <Button android:id="@+id/retry" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                      android:layout_marginTop="16dp" android:text="Retry" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF_FILE
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/themes.xml <<'EOF_FILE'
+          <resources>
+              <style name="Theme.FlyBro" parent="Theme.AppCompat.Light.NoActionBar">
+                  <item name="android:statusBarColor">#0B3D91</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          </resources>
+          EOF_FILE
+          mkdir -p app/src/main/res/drawable
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF_FILE'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0B3D91" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M82,30 L28,52 L28,58 L48,60 L56,78 L62,78 L60,62 L74,64 L78,72 L82,72 L82,58 L86,56 L86,52 L82,50 Z"/>
+          </vector>
+          EOF_FILE
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: ''
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.7 }
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FlyBro-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
